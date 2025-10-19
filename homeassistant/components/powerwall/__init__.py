@@ -167,12 +167,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerwallConfigEntry) ->
 
     async with AsyncExitStack() as stack:
         power_wall = Powerwall(ip_address, http_session=http_session, verify_ssl=False)
+        try:
+            power_wall._ha_email = entry.data.get("email")
+        except Exception:
+            # best-effort, ignore if attribute cannot be set
+            pass
         stack.push_async_callback(power_wall.close)
 
         for tries in range(2):
             try:
                 base_info = await _login_and_fetch_base_info(
-                    power_wall, ip_address, password, use_auth_cookie
+                    power_wall, ip_address, password, use_auth_cookie, http_session
                 )
 
                 # Cancel closing power_wall on success
@@ -269,11 +274,30 @@ async def async_migrate_entity_unique_ids(
 
 
 async def _login_and_fetch_base_info(
-    power_wall: Powerwall, host: str, password: str | None, use_auth_cookie: bool
+    power_wall: Powerwall,
+    host: str,
+    password: str | None,
+    use_auth_cookie: bool,
+    http_session,
 ) -> PowerwallBaseInfo:
     """Login to the powerwall and fetch the base info."""
     # Login step is skipped if password is None or if we are using the auth cookie
     if not (password is None or use_auth_cookie):
+        # Perform a manual POST to the login endpoint with email/password
+        # to ensure the payload includes the email address. This is a
+        # best-effort attempt; if it fails we still call the library login
+        # which preserves backward compatibility.
+        try:
+            email = getattr(power_wall, "_ha_email", "") or ""
+            url = f"http://{host}/api/login/Basic"
+            payload = {"username": "customer", "email": email, "password": password}
+            try:
+                await http_session.post(url, json=payload)
+            except Exception:
+                _LOGGER.debug("Manual login POST failed, falling back to library login")
+        except Exception:
+            _LOGGER.debug("Could not prepare manual login POST")
+
         await power_wall.login(password)
     return await _call_base_info(power_wall, host)
 

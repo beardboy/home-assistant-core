@@ -23,7 +23,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
 )
-from homeassistant.const import CONF_IP_ADDRESS, CONF_PASSWORD
+from homeassistant.const import CONF_EMAIL, CONF_IP_ADDRESS, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
@@ -46,7 +46,33 @@ async def _login_and_fetch_site_info(
     power_wall: Powerwall, password: str
 ) -> tuple[SiteInfoResponse, str]:
     """Login to the powerwall and fetch the base info."""
+    try:
+        session = getattr(power_wall, "http_session", None)
+    except Exception:
+        session = None
+
     if password is not None:
+        if session is not None:
+            try:
+                email = getattr(power_wall, "_ha_email", None)
+                host = power_wall.host if hasattr(power_wall, "host") else None
+                if host is None:
+                    pass
+                else:
+                    url = f"http://{host}/api/login/Basic"
+                    payload = {
+                        "username": "Customer",
+                        "email": email or "",
+                        "password": password,
+                        "force_sm_off": False,
+                    }
+                    try:
+                        await session.post(url, json=payload)
+                    except Exception:
+                        _LOGGER.debug("Manual login POST failed, continuing")
+            except Exception:
+                _LOGGER.debug("Could not perform manual login POST")
+
         await power_wall.login(password)
 
     return await asyncio.gather(
@@ -75,7 +101,11 @@ async def validate_input(hass: HomeAssistant, data: dict[str, str]) -> dict[str,
         hass, verify_ssl=False, cookie_jar=CookieJar(unsafe=True)
     )
     async with Powerwall(data[CONF_IP_ADDRESS], http_session=session) as power_wall:
-        password = data[CONF_PASSWORD]
+        try:
+            power_wall._ha_email = data.get(CONF_EMAIL)
+        except Exception:
+            _LOGGER.debug("Could not set email on Powerwall instance")
+        password = data.get(CONF_PASSWORD)
 
         try:
             site_info, gateway_din = await _login_and_fetch_site_info(
@@ -238,6 +268,7 @@ class PowerwallConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_IP_ADDRESS, default=self.ip_address): str,
+                    vol.Required(CONF_EMAIL): str,
                     vol.Optional(CONF_PASSWORD): str,
                 }
             ),
